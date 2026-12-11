@@ -153,8 +153,9 @@ function dots --description "Review and push already-captured public dotfile cha
         end
     end
 
+    set -l cstatus
     if type -q chezmoi
-        set -l cstatus (chezmoi status 2>/dev/null)
+        set cstatus (chezmoi status 2>/dev/null)
         if test (count $cstatus) -gt 0
             set -l validated_targets
             set -l validated_sources
