@@ -48,9 +48,9 @@ function dots --description "Review and push already-captured public dotfile cha
     set -l added_skills 0
     set -l skipped_skills 0
     if type -q chezmoi; and test -d "$HOME/.config/opencode/skills"
-        set -l managed_skills (chezmoi managed 2>/dev/null)
+        set -l managed_skills (chezmoi managed 2>/dev/null | string match -r '^\.config/opencode/skills/.*')
         for f in (find "$HOME/.config/opencode/skills" -path '*/.git/*' -prune -o -type f -print 2>/dev/null)
-            set -l rel (realpath --relative-to="$HOME" -- "$f")
+            set -l rel (string replace -- "$HOME/" "" "$f")
             if contains -- "$rel" $managed_skills
                 continue
             end
@@ -344,8 +344,10 @@ function dots --description "Review and push already-captured public dotfile cha
         echo "No public changes to commit"
         # Read-only hint: home may differ from source until explicit capture.
         # Never runs re-add; best-effort only.
-        if type -q chezmoi
-            set -l cstatus (chezmoi status 2>/dev/null)
+        # Reuse the status captured for capture above: on this empty-staged
+        # branch nothing entered the index, so it is still accurate, and a
+        # second chezmoi status re-hashes every managed file (~10s here).
+        if type -q chezmoi; and set -q cstatus
             if test (count $cstatus) -gt 0
                 echo "home differs from source (requires explicit capture):"
                 set -l shown 0
