@@ -330,9 +330,12 @@ def load_policy(path: Path, repo: Path) -> Policy:
         approved_paths.add(normalized)
 
     denied_globs: list[str] = []
+    seen_denied: set[str] = set()
     for item in [*denied, *DEFAULT_DENIED_GLOBS]:
         validate_glob(item, "denied glob")
-        denied_globs.append(item)
+        if item not in seen_denied:
+            seen_denied.add(item)
+            denied_globs.append(item)
     for item in user_paths:
         validate_glob(item, "exception glob")
     binary_hashes: dict[str, str] = {}
@@ -883,7 +886,12 @@ def allow_path(repo: Path, policy_path: Path, source_path: Path) -> None:
     payload = {
         "version": 1,
         "approved_paths": sorted(temporary_policy.approved_paths),
-        "denied_globs": list(temporary_policy.denied_globs),
+        # Store authored globs only; load re-adds defaults. Writing the merged
+        # list here re-appended every default on each approval (28k duplicates).
+        "denied_globs": [
+            g for g in dict.fromkeys(temporary_policy.denied_globs)
+            if g not in DEFAULT_DENIED_GLOBS
+        ],
         "approved_binary_sha256": dict(sorted(temporary_policy.approved_binary_sha256.items())),
         "allow_user_path_globs": list(temporary_policy.allow_user_path_globs),
         "max_text_bytes": temporary_policy.max_text_bytes,

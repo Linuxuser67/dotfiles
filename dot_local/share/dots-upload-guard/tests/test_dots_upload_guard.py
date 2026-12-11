@@ -204,6 +204,28 @@ class GuardTests(unittest.TestCase):
         self.run_git("add", "new.txt")
         self.assertEqual(self.run_guard("--staged").returncode, 0)
 
+    def test_allow_path_does_not_duplicate_denied_globs(self):
+        # Regression: allow_path used to write the load-merged denied list
+        # (authored + defaults) back to storage, re-appending every default
+        # per approval until per-path checks scanned ~29k patterns.
+        self.write_policy(
+            ["public.txt"],
+            denied_globs=["**/private_*", "**/private_*", "**/.git/**"],
+        )
+        for name in ("new.txt", "new2.txt"):
+            candidate = self.repo / name
+            candidate.write_text("safe\n", encoding="utf-8")
+            result = self.run_guard("--allow-path", str(candidate), "--accept-path")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stored = json.loads(self.policy.read_text(encoding="utf-8"))["denied_globs"]
+        self.assertEqual(len(stored), len(set(stored)))
+        # Defaults are re-added at load, so they still deny after stripping.
+        (self.repo / "private_x.txt").write_text("safe\n", encoding="utf-8")
+        self.run_git("add", "private_x.txt", "new.txt")
+        result = self.run_guard("--staged")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("denied-path", result.stdout + result.stderr)
+
     def test_multiline_private_key_is_rejected(self):
         self.write_policy(["key.txt"])
         key = (
