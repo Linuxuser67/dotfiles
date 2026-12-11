@@ -86,3 +86,7 @@ README.md
 .config/rclone/**
 .config/password-store/**
 .config/keyring/**
+
+# Wallpapers stay local: large binaries, not dotfiles (re-adding re-bloats
+# every chezmoi status/hash pass and the repo history).
+.local/share/backgrounds/**
