@@ -854,52 +854,28 @@ def initialize_policy(repo: Path, policy_path: Path) -> None:
         raise GuardError("policy could not be written") from exc
 
 
-def allow_path(repo: Path, policy_path: Path, source_path: Path) -> None:
-    """Add one explicitly reviewed source path to the local trusted policy."""
-    policy = load_policy(policy_path, repo)
-    candidate = source_path.expanduser()
-    try:
-        relative = normalize_path(str(candidate.resolve().relative_to(repo.resolve())))
-    except (GuardError, ValueError) as exc:
-        raise GuardError("allow path must be inside the repository") from exc
-    if any(path_matches(relative, pattern) for pattern in policy.denied_globs):
-        raise GuardError(f"path is denied: {relative}")
-    if not candidate.is_file() or candidate.is_symlink():
-        raise GuardError("allow path must be a regular file")
-    data = candidate.read_bytes()
-    binary_hash = hashlib.sha256(data).hexdigest() if is_binary(data) else None
-    temporary_policy = Policy(
-        approved_paths=frozenset(set(policy.approved_paths) | {relative}),
-        denied_globs=policy.denied_globs,
-        approved_binary_sha256={
-            **policy.approved_binary_sha256,
-            **({relative: binary_hash} if binary_hash else {}),
-        },
-        allow_user_path_globs=policy.allow_user_path_globs,
-        max_text_bytes=policy.max_text_bytes,
-    )
-    violations = check_filesystem_path(candidate, repo, temporary_policy)
-    if violations:
-        print_violations(violations)
-        raise GuardError("path requires manual review")
-    resolved = policy_path.expanduser().resolve()
-    payload = {
+def policy_payload(policy: Policy) -> dict:
+    return {
         "version": 1,
-        "approved_paths": sorted(temporary_policy.approved_paths),
+        "approved_paths": sorted(policy.approved_paths),
         # Store authored globs only; load re-adds defaults. Writing the merged
         # list here re-appended every default on each approval (28k duplicates).
         "denied_globs": [
-            g for g in dict.fromkeys(temporary_policy.denied_globs)
+            g for g in dict.fromkeys(policy.denied_globs)
             if g not in DEFAULT_DENIED_GLOBS
         ],
-        "approved_binary_sha256": dict(sorted(temporary_policy.approved_binary_sha256.items())),
-        "allow_user_path_globs": list(temporary_policy.allow_user_path_globs),
-        "max_text_bytes": temporary_policy.max_text_bytes,
+        "approved_binary_sha256": dict(sorted(policy.approved_binary_sha256.items())),
+        "allow_user_path_globs": list(policy.allow_user_path_globs),
+        "max_text_bytes": policy.max_text_bytes,
     }
+
+
+def write_policy(policy_path: Path, policy: Policy) -> None:
+    resolved = policy_path.expanduser().resolve()
     temporary = resolved.with_name(resolved.name + ".tmp")
     try:
         with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
+            json.dump(policy_payload(policy), handle, indent=2, sort_keys=True)
             handle.write("\n")
         temporary.chmod(0o600)
         temporary.replace(resolved)
@@ -909,6 +885,79 @@ def allow_path(repo: Path, policy_path: Path, source_path: Path) -> None:
         except OSError:
             pass
         raise GuardError("policy could not be written") from exc
+
+
+def allow_paths(repo: Path, policy_path: Path, source_paths: list[Path]) -> None:
+    """Approve reviewed source paths in one atomic policy write."""
+    policy = load_policy(policy_path, repo)
+    approved = set(policy.approved_paths)
+    binary_hashes = dict(policy.approved_binary_sha256)
+    candidates: list[Path] = []
+    for source_path in source_paths:
+        candidate = source_path.expanduser()
+        try:
+            relative = normalize_path(str(candidate.resolve().relative_to(repo.resolve())))
+        except (GuardError, ValueError) as exc:
+            raise GuardError("allow path must be inside the repository") from exc
+        if any(path_matches(relative, pattern) for pattern in policy.denied_globs):
+            raise GuardError(f"path is denied: {relative}")
+        if not candidate.is_file() or candidate.is_symlink():
+            raise GuardError("allow path must be a regular file")
+        data = candidate.read_bytes()
+        if is_binary(data):
+            binary_hashes[relative] = hashlib.sha256(data).hexdigest()
+        approved.add(relative)
+        candidates.append(candidate)
+    temporary_policy = Policy(
+        approved_paths=frozenset(approved),
+        denied_globs=policy.denied_globs,
+        approved_binary_sha256=binary_hashes,
+        allow_user_path_globs=policy.allow_user_path_globs,
+        max_text_bytes=policy.max_text_bytes,
+    )
+    violations: list[tuple[str, str]] = []
+    for candidate in candidates:
+        violations.extend(check_filesystem_path(candidate, repo, temporary_policy))
+    if violations:
+        print_violations(violations)
+        raise GuardError("path requires manual review")
+    write_policy(policy_path, temporary_policy)
+
+
+def allow_path(repo: Path, policy_path: Path, source_path: Path) -> None:
+    """Add one explicitly reviewed source path to the local trusted policy."""
+    allow_paths(repo, policy_path, [source_path])
+
+
+def check_paths_batch(paths: list[Path], checker) -> tuple[list[str], int]:
+    """Check many paths in one process, one TSV verdict line per path.
+
+    Lines are ``<path>\\tok`` or ``<path>\\t<rule,...>\\t<detail;...>``.
+    Exit-style status: 2 if any guard-error, else 1 if any violation, else 0.
+    """
+    lines: list[str] = []
+    status = 0
+    for raw in paths:
+        label = str(raw)
+        try:
+            violations = checker(raw)
+        except GuardError as exc:
+            lines.append(f"{label}\tguard-error\t{exc}")
+            status = 2
+            continue
+        except OSError:
+            lines.append(f"{label}\tguard-error\toperational failure")
+            status = 2
+            continue
+        if violations:
+            if status == 0:
+                status = 1
+            rules = ",".join(rule for rule, _ in violations)
+            details = ";".join(detail for _, detail in violations)
+            lines.append(f"{label}\t{rules}\t{details}")
+        else:
+            lines.append(f"{label}\tok")
+    return lines, status
 
 
 def print_violations(violations: list[tuple[str, str]]) -> None:
@@ -936,6 +985,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--check-target", type=Path, help="scan one home target before capture")
     mode.add_argument("--init-policy", action="store_true", help="create a local policy from the current index")
     mode.add_argument("--allow-path", type=Path, help="add one reviewed source path to the local policy")
+    mode.add_argument("--check-paths", action="store_true", help="check source paths listed on stdin, one per line")
+    mode.add_argument("--check-targets", action="store_true", help="check home targets listed on stdin, one per line")
+    mode.add_argument("--allow-paths", action="store_true", help="approve source paths listed on stdin, one per line")
     parser.add_argument(
         "--accept-baseline",
         action="store_true",
@@ -976,7 +1028,28 @@ def main(argv: list[str] | None = None) -> int:
             allow_path(repo, Path(args.policy), args.allow_path)
             print("public upload guard: local path approved")
             return 0
+        if args.allow_paths:
+            if not args.accept_path:
+                raise GuardError("--allow-paths requires --accept-path")
+            batch = [Path(p) for p in sys.stdin.read().splitlines() if p]
+            allow_paths(repo, Path(args.policy), batch)
+            print("public upload guard: local paths approved")
+            return 0
         policy = load_policy(Path(args.policy), repo)
+        if args.check_targets or args.check_paths:
+            batch = [Path(p) for p in sys.stdin.read().splitlines() if p]
+            if args.check_targets:
+                checker = functools.partial(
+                    check_target_path, root=Path(args.target_root), policy=policy
+                )
+            else:
+                checker = functools.partial(
+                    check_filesystem_path, repo=repo, policy=policy
+                )
+            lines, batch_status = check_paths_batch(batch, checker)
+            if lines:
+                print("\n".join(lines))
+            return batch_status
         pushed_oids: tuple[str, ...] = ()
         if args.push_oids:
             pushed: list[str] = []

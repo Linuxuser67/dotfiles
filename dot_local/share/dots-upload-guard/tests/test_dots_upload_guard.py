@@ -226,6 +226,57 @@ class GuardTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("denied-path", result.stdout + result.stderr)
 
+    def test_check_targets_batch_reports_per_path(self):
+        home = self.base / "home"
+        config = home / ".config"
+        config.mkdir(parents=True)
+        ok = config / "ok.txt"
+        ok.write_text("safe\n", encoding="utf-8")
+        bad = config / "bad.txt"
+        bad.write_text("ghp_" + "a" * 20 + "\n", encoding="utf-8")
+        result = self.run_guard(
+            "--check-targets", "--target-root", str(home),
+            input_text=f"{ok}\n{bad}\n",
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{ok}\tok", result.stdout)
+        self.assertIn(f"{bad}\tgithub-token", result.stdout)
+
+    def test_check_paths_batch_reports_per_path(self):
+        self.write_policy(["public.txt"])
+        (self.repo / "public.txt").write_text("safe\n", encoding="utf-8")
+        (self.repo / "new.txt").write_text("safe\n", encoding="utf-8")
+        result = self.run_guard(
+            "--check-paths",
+            input_text=f"{self.repo / 'public.txt'}\n{self.repo / 'new.txt'}\n",
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("public.txt\tok", result.stdout)
+        self.assertIn("new.txt\tunapproved-path", result.stdout)
+
+    def test_allow_paths_batch_is_atomic(self):
+        self.write_policy(["public.txt"])
+        for name in ("new1.txt", "new2.txt", "new3.txt"):
+            (self.repo / name).write_text("safe\n", encoding="utf-8")
+        result = self.run_guard(
+            "--allow-paths", "--accept-path",
+            input_text=f"{self.repo / 'new1.txt'}\n{self.repo / 'new2.txt'}\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stored = json.loads(self.policy.read_text(encoding="utf-8"))
+        self.assertIn("new1.txt", stored["approved_paths"])
+        self.assertIn("new2.txt", stored["approved_paths"])
+        self.assertEqual(len(stored["denied_globs"]), len(set(stored["denied_globs"])))
+        # A denied member refuses the whole batch; nothing is written.
+        (self.repo / "private_x.txt").write_text("safe\n", encoding="utf-8")
+        result = self.run_guard(
+            "--allow-paths", "--accept-path",
+            input_text=f"{self.repo / 'new3.txt'}\n{self.repo / 'private_x.txt'}\n",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        stored = json.loads(self.policy.read_text(encoding="utf-8"))
+        self.assertNotIn("new3.txt", stored["approved_paths"])
+
     def test_multiline_private_key_is_rejected(self):
         self.write_policy(["key.txt"])
         key = (
