@@ -7,7 +7,7 @@ description: Show Supermemory connection status
 Run this command to check whether OpenCode is connected to Supermemory:
 
 ```bash
-bunx opencode-supermemory@latest status
+npx -y opencode-supermemory@latest status
 ```
 
 Report the connection status, credential source, API URL, and account information if available.
