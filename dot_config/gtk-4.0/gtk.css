@@ -24,7 +24,7 @@ list.boxed-list-separate > row {
 
 /* Content, navigation and toolbars */
 .content-pane { 
-     background: color-mix(in srgb, var(--view-bg-color) 30%, transparent);
+     background: color-mix(in srgb, var(--view-bg-color) 40%, transparent);
 }
 
 .sidebar-pane, .sidebar, .navigation-sidebar, stacksidebar.sidebar,

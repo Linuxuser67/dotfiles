@@ -1,4 +1,4 @@
-custom-shader  = "./shaders/cursor_glide.glsl"
+#custom-shader  = "./shaders/cursor_glide.glsl"
 
 font-family = cascadia mono 
 font-style = cascadia mono PL
@@ -13,7 +13,6 @@ theme = Monokai Pro
 window-subtitle = working-directory
 
 background-opacity = 0
-background-blur = true
 
 window-padding-balance = true
 window-height = 32
@@ -46,8 +45,8 @@ keybind = alt+minus=decrease_font_size:1
 keybind = alt+zero=reset_font_size
 
 # Material 3 UI elements
-unfocused-split-opacity = 0.7
-unfocused-split-fill = #44464f
+#unfocused-split-opacity = 0.7
+#unfocused-split-fill = #44464f
 
 # Shell integration
 shell-integration = detect
